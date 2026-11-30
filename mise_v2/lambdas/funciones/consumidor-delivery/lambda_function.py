@@ -58,11 +58,78 @@ def _put(item: dict[str, Any], *, condicion: bool = True) -> dict[str, Any]:
     return {"Put": put}
 
 
-def _destinos_de_cocina(L: str) -> tuple[dict, dict, dict]:
+def _destinos_de_cocina(local_clave: str) -> tuple[dict, dict, dict]:
     """Catálogo, cuartos e impresoras del local (lectura eventual, como la carta)."""
     almacen = aws.almacen()
-    catalogo = {p["producto_id"]: p for p in almacen.listar(claves.TABLA_CONFIGURACION, L, "PROD#")}
-    return catalogo, almacen.cuartos(L), almacen.impresoras(L)
+    catalogo = {p["producto_id"]: p for p in almacen.listar(claves.TABLA_CONFIGURACION, local_clave, "PROD#")}
+    return catalogo, almacen.cuartos(local_clave), almacen.impresoras(local_clave)
+
+
+def _items_por_cuarto(pk_ped: str, items: list[dict], catalogo: dict, recibido_en: str,
+                      ahora_iso: str) -> OrderedDict[str, list[dict[str, Any]]]:
+    """Ítems del pedido ya enviados a cocina (tanda 1), agrupados por el cuarto que los prepara."""
+    por_cuarto: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+    for it in items:
+        producto = catalogo.get(it["producto_id"]) or {}
+        cuarto_id = producto.get("cuarto_id") or it.get("cuarto_id") or "DELIVERY"
+        item_id = it.get("item_id") or ids.nuevo_ulid()
+        por_cuarto.setdefault(cuarto_id, []).append({
+            "PK": pk_ped,
+            "SK": f"ITEM#{item_id}",
+            "tipo_item": "ITEM",
+            "item_id": item_id,
+            "categoria": producto.get("categoria") or it.get("categoria", "delivery"),
+            "cuarto_id": cuarto_id,
+            "creado_en": recibido_en,
+            "cobrado": 0,
+            "observacion": it.get("notas", ""),
+            "producto_id": it["producto_id"],
+            "nombre": it["nombre"],
+            "precio_unitario": int(it["precio_unitario"]),
+            "cantidad": int(it["cantidad"]),
+            "subtotal": int(it["subtotal"]),
+            "notas": it.get("notas", ""),
+            "estado": "enviado",
+            "tanda": 1,
+            "enviado_en": ahora_iso,
+        })
+    return por_cuarto
+
+
+def _trabajos_de_impresion(local_clave: str, por_cuarto: dict, cuartos: dict, impresoras: dict, pedido_id: str,
+                           plataforma: str, orden_externa_id: str, ahora_iso: str) -> tuple[list, list]:
+    """Un trabajo PEND# por cuarto con impresora activa (mismo formato que `pedidos` al enviar una tanda)."""
+    escrituras, impresion = [], []
+    for cuarto_id, items_cuarto in por_cuarto.items():
+        cuarto = cuartos.get(cuarto_id)
+        impresora = impresoras.get(cuarto.impresora_id) if cuarto and cuarto.activo and cuarto.impresora_id else None
+        nombre_cuarto = cuarto.nombre if cuarto else cuarto_id
+        if impresora is None or not impresora.activa:
+            impresion.append({"cuarto_id": cuarto_id, "cuarto": nombre_cuarto, "estado": "sin_impresora"})
+            continue
+        trabajo_id = ids.nuevo_ulid()
+        escrituras.append(_put({
+            "PK": claves.impresora(local_clave, impresora.impresora_id),
+            "SK": claves.sk_trabajo_pendiente(trabajo_id),
+            "tipo_item": "TRABAJO_IMPRESION", "trabajo_id": trabajo_id, "tipo": "comanda",
+            "impresora_id": impresora.impresora_id, "pedido_id": pedido_id, "tanda": 1,
+            "mesa_id": "DELIVERY", "mesa_numero": None, "sector": f"{plataforma} {orden_externa_id}",
+            "cuarto": nombre_cuarto, "garzon": f"Delivery {plataforma}", "creado_en": ahora_iso, "origen": "delivery",
+            "lineas": [{"cantidad": i["cantidad"], "nombre": i["nombre"], "modificador": None,
+                        "observacion": i["observacion"]} for i in items_cuarto],
+            "estado": "pendiente", "GSI1PK": claves.VIGILAR_IMPRESION, "GSI1SK": f"{ahora_iso}#{trabajo_id}",
+        }))
+        impresion.append({"cuarto_id": cuarto_id, "cuarto": nombre_cuarto, "estado": "encolada"})
+    return escrituras, impresion
+
+
+def _es_duplicado(error: ClientError) -> bool:
+    """La transacción se canceló solo por las condiciones del CMD# o del pedido: el pedido ya estaba registrado."""
+    codigo = error.response.get("Error", {}).get("Code")
+    motivos = [m.get("Code", "None") for m in error.response.get("CancellationReasons", [])]
+    return (codigo == "TransactionCanceledException" and len(motivos) >= 2
+            and "ConditionalCheckFailed" in motivos[:2]
+            and all(m in ("None", "ConditionalCheckFailed") for m in motivos))
 
 
 def procesar_registro_kinesis(datos_pedido: dict[str, Any], dynamodb_client) -> list[dict[str, Any]]:
@@ -93,30 +160,29 @@ def procesar_registro_kinesis(datos_pedido: dict[str, Any], dynamodb_client) -> 
     repartidor = datos_pedido.get("repartidor") or {}
     catalogo, cuartos, impresoras = _destinos_de_cocina(L)
 
-    transact_items = []
-
-    # 1. Comando idempotente
-    transact_items.append(_put({
-        "PK": pk_cmd,
-        "SK": "CMD",
-        "tipo_item": "CMD",
-        "estado": "aplicado",
-        "http_status": 200,
-        "creado_en": ahora_iso,
-        "expira_en": int(datetime.now(timezone.utc).timestamp()) + (48 * 3600),
-    }))
-
-    # 2. Índice de orden externa
-    transact_items.append(_put({
-        "PK": pk_ext,
-        "SK": f"ORDEN#{orden_externa_id}",
-        "tipo_item": "EXTERNO_INDEX",
-        "plataforma": plataforma.lower(),
-        "orden_externa_id": orden_externa_id,
-        "pedido_id": pedido_id,
-        "total": int(datos_pedido["total"]),
-        "recibido_en": recibido_en,
-    }))
+    transact_items = [
+        # 1. Comando idempotente
+        _put({
+            "PK": pk_cmd,
+            "SK": "CMD",
+            "tipo_item": "CMD",
+            "estado": "aplicado",
+            "http_status": 200,
+            "creado_en": ahora_iso,
+            "expira_en": int(datetime.now(timezone.utc).timestamp()) + (48 * 3600),
+        }),
+        # 2. Índice de orden externa
+        _put({
+            "PK": pk_ext,
+            "SK": f"ORDEN#{orden_externa_id}",
+            "tipo_item": "EXTERNO_INDEX",
+            "plataforma": plataforma.lower(),
+            "orden_externa_id": orden_externa_id,
+            "pedido_id": pedido_id,
+            "total": int(datos_pedido["total"]),
+            "recibido_en": recibido_en,
+        }),
+    ]
 
     # 3. Cabecera del pedido (PEDIDO): llega enviado a cocina en una sola tanda.
     transact_items.append(_put({
@@ -146,56 +212,13 @@ def procesar_registro_kinesis(datos_pedido: dict[str, Any], dynamodb_client) -> 
     }))
 
     # 4. Ítems del pedido, agrupados por el cuarto que los prepara.
-    por_cuarto: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
-    for it in items:
-        producto = catalogo.get(it["producto_id"]) or {}
-        cuarto_id = producto.get("cuarto_id") or it.get("cuarto_id") or "DELIVERY"
-        item_id = it.get("item_id") or ids.nuevo_ulid()
-        item = {
-            "PK": pk_ped,
-            "SK": f"ITEM#{item_id}",
-            "tipo_item": "ITEM",
-            "item_id": item_id,
-            "categoria": producto.get("categoria") or it.get("categoria", "delivery"),
-            "cuarto_id": cuarto_id,
-            "creado_en": recibido_en,
-            "cobrado": 0,
-            "observacion": it.get("notas", ""),
-            "producto_id": it["producto_id"],
-            "nombre": it["nombre"],
-            "precio_unitario": int(it["precio_unitario"]),
-            "cantidad": int(it["cantidad"]),
-            "subtotal": int(it["subtotal"]),
-            "notas": it.get("notas", ""),
-            "estado": "enviado",
-            "tanda": 1,
-            "enviado_en": ahora_iso,
-        }
-        por_cuarto.setdefault(cuarto_id, []).append(item)
-        transact_items.append(_put(item, condicion=False))
+    por_cuarto = _items_por_cuarto(pk_ped, items, catalogo, recibido_en, ahora_iso)
+    transact_items.extend(_put(item, condicion=False) for lista in por_cuarto.values() for item in lista)
 
-    # 5. Trabajos de impresión: uno por cuarto con impresora activa (mismo formato que `pedidos`).
-    impresion = []
-    for cuarto_id, items_cuarto in por_cuarto.items():
-        cuarto = cuartos.get(cuarto_id)
-        impresora = impresoras.get(cuarto.impresora_id) if cuarto and cuarto.activo and cuarto.impresora_id else None
-        nombre_cuarto = cuarto.nombre if cuarto else cuarto_id
-        if impresora is None or not impresora.activa:
-            impresion.append({"cuarto_id": cuarto_id, "cuarto": nombre_cuarto, "estado": "sin_impresora"})
-            continue
-        trabajo_id = ids.nuevo_ulid()
-        transact_items.append(_put({
-            "PK": claves.impresora(L, impresora.impresora_id),
-            "SK": claves.sk_trabajo_pendiente(trabajo_id),
-            "tipo_item": "TRABAJO_IMPRESION", "trabajo_id": trabajo_id, "tipo": "comanda",
-            "impresora_id": impresora.impresora_id, "pedido_id": pedido_id, "tanda": 1,
-            "mesa_id": "DELIVERY", "mesa_numero": None, "sector": f"{plataforma} {orden_externa_id}",
-            "cuarto": nombre_cuarto, "garzon": f"Delivery {plataforma}", "creado_en": ahora_iso, "origen": "delivery",
-            "lineas": [{"cantidad": i["cantidad"], "nombre": i["nombre"], "modificador": None,
-                        "observacion": i["observacion"]} for i in items_cuarto],
-            "estado": "pendiente", "GSI1PK": claves.VIGILAR_IMPRESION, "GSI1SK": f"{ahora_iso}#{trabajo_id}",
-        }))
-        impresion.append({"cuarto_id": cuarto_id, "cuarto": nombre_cuarto, "estado": "encolada"})
+    # 5. Trabajos de impresión: uno por cuarto con impresora activa.
+    trabajos, impresion = _trabajos_de_impresion(L, por_cuarto, cuartos, impresoras, pedido_id, plataforma,
+                                                 orden_externa_id, ahora_iso)
+    transact_items.extend(trabajos)
 
     # 6. Evento Outbox para auditoría y analítica (procesador-eventos lo archiva en eventos/ y delivery/).
     transact_items.append(_put({
@@ -239,21 +262,9 @@ def procesar_registro_kinesis(datos_pedido: dict[str, Any], dynamodb_client) -> 
         dynamodb_client.transact_write_items(TransactItems=transact_items)
         log.info(f"Pedido delivery {pedido_id} ({plataforma}) guardado en DynamoDB.")
     except ClientError as e:
-        codigo = e.response.get("Error", {}).get("Code")
-        motivos = [
-            m.get("Code", "None")
-            for m in e.response.get("CancellationReasons", [])
-        ]
-        duplicado = (
-            codigo == "TransactionCanceledException"
-            and len(motivos) >= 2
-            and "ConditionalCheckFailed" in motivos[:2]
-            and all(m in ("None", "ConditionalCheckFailed") for m in motivos)
-        )
-        if duplicado:
-            log.warning(f"Pedido delivery duplicado: {pedido_id}")
-        else:
+        if not _es_duplicado(e):
             raise
+        log.warning(f"Pedido delivery duplicado: {pedido_id}")
     return impresion
 
 

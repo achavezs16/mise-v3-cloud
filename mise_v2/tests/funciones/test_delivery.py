@@ -576,12 +576,15 @@ def test_delivery_imprime_en_cocina(nube):
 
     [trabajo] = almacen.consultar(claves.TABLA_OPERACION, claves.impresora(L, "imp_cocina"), prefijo="PEND#")
     assert trabajo["pedido_id"] == pedido["pedido_id"]
-    assert trabajo["tipo"] == "comanda" and trabajo["estado"] == "pendiente"
+    assert trabajo["tipo"] == "comanda"
+    assert trabajo["estado"] == "pendiente"
     assert trabajo["GSI1PK"] == claves.VIGILAR_IMPRESION
     assert [linea["nombre"] for linea in trabajo["lineas"]] == ["Pizza"]
 
     texto = impresion.contenido(trabajo)
-    assert "2 x Pizza" in texto and "sin aceitunas" in texto and pedido["orden_externa_id"] in texto
+    assert "2 x Pizza" in texto
+    assert "sin aceitunas" in texto
+    assert pedido["orden_externa_id"] in texto
 
     guardado = almacen.pedido(L, pedido["pedido_id"])
     assert guardado.n_tandas == 1
@@ -624,7 +627,8 @@ def test_importacion_usa_el_catalogo_del_local(nube, monkeypatch):
 
     productos = {i["producto_id"] for r in kinesis.registros for i in json.loads(r["Data"])["items"]}
     # Solo productos activos del catálogo sembrado ("agotado" está inactivo).
-    assert productos and productos <= {"pizza", "bebida"}
+    assert productos
+    assert productos <= {"pizza", "bebida"}
 
 
 def test_importacion_idempotente_por_command_id(nube, monkeypatch):
@@ -648,7 +652,8 @@ def test_importacion_idempotente_por_command_id(nube, monkeypatch):
 
     primera = importar()
     segunda = importar()
-    assert primera == segunda and len(set(primera)) == 10
+    assert primera == segunda
+    assert len(set(primera)) == 10
 
     pedidos = [json.loads(r["Data"]) for r in kinesis.registros]
     assert len(pedidos) == 20
@@ -709,7 +714,8 @@ def test_archivo_delivery_para_athena(nube):
     fila = json.loads(gzip.decompress(nube.s3.get_object(Bucket=nube.bucket, Key=clave)["Body"].read()))
     assert fila["event_id"] == pedido["event_id"]
     assert fila["pedido_id"] == pedido["pedido_id"]
-    assert fila["total"] == pedido["total"] and fila["items_count"] == 1
+    assert fila["total"] == pedido["total"]
+    assert fila["items_count"] == 1
     assert fila["cliente_nombre"] == pedido["cliente"]["nombre"]
     assert fila["cliente_direccion"] == pedido["direccion_despacho"]
 

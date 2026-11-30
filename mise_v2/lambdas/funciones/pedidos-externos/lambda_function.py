@@ -57,10 +57,10 @@ ITEMS_MENU = [
 MENU_MOCK = [{**item, "producto_id": f"MOCK-{i + 1}"} for i, item in enumerate(ITEMS_MENU)]
 
 
-def _menu_del_local(L: str) -> list[dict]:
+def _menu_del_local(local_clave: str) -> list[dict]:
     """Productos activos del catálogo del local: así los pedidos importados llegan a las impresoras de cocina.
     Sin catálogo se usa el menú de ejemplo (sus productos no están en el catálogo y no se imprimen)."""
-    productos = [p for p in aws.almacen().listar(claves.TABLA_CONFIGURACION, L, "PROD#")
+    productos = [p for p in aws.almacen().listar(claves.TABLA_CONFIGURACION, local_clave, "PROD#")
                  if p.get("activo", True) and p.get("precio")]
     return [{"nombre": p["nombre"], "precio": int(p["precio"]), "producto_id": p["producto_id"]}
             for p in sorted(productos, key=lambda p: p["producto_id"])] or MENU_MOCK

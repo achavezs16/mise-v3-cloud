@@ -319,7 +319,7 @@ ok "Kinesis stream: $KINESIS_STREAM_NAME"
 $AY destino_fallo "$TMP/destino-delivery.json" "$(arn_cola "${URL_COLA[delivery-fallidos]}")"
 UUID_DELIVERY=$(aws lambda list-event-source-mappings --function-name consumidor-delivery:vivo \
   --event-source-arn "$KINESIS_STREAM_ARN" --query 'EventSourceMappings[0].UUID' --output text)
-if [ -n "$UUID_DELIVERY" ] && [ "$UUID_DELIVERY" != "None" ]; then
+if [[ -n "$UUID_DELIVERY" && "$UUID_DELIVERY" != "None" ]]; then
   # Un mapeo creado antes sin destino ante fallo lo recibe aquí.
   if aws lambda update-event-source-mapping --uuid "$UUID_DELIVERY" \
        --destination-config "file://$TMP/destino-delivery.json" >/dev/null; then
@@ -465,7 +465,7 @@ for TABLA_SQL in eventos delivery_eventos; do
       case "$ESTADO" in SUCCEEDED|FAILED|CANCELLED) break ;; esac
       sleep 2
     done
-    if [ "$ESTADO" = "SUCCEEDED" ]; then ok "$TABLA_SQL: sentencia $i de $CANTIDAD"
+    if [[ "$ESTADO" = "SUCCEEDED" ]]; then ok "$TABLA_SQL: sentencia $i de $CANTIDAD"
     else aviso "$TABLA_SQL, sentencia $i: $ESTADO — $(aws athena get-query-execution --query-execution-id "$QID" \
            --query QueryExecution.Status.StateChangeReason --output text)"; fi
   done
