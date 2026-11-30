@@ -315,14 +315,31 @@ if ! aws kinesis describe-stream-summary --stream-name "$KINESIS_STREAM_NAME" >/
 fi
 KINESIS_STREAM_ARN=$(aws kinesis describe-stream-summary --stream-name "$KINESIS_STREAM_NAME" --query 'StreamDescriptionSummary.StreamARN' --output text)
 ok "Kinesis stream: $KINESIS_STREAM_NAME"
-if mapeo_existe consumidor-delivery "$KINESIS_STREAM_ARN"; then
-  ok "Kinesis → consumidor-delivery ya existe"
+# Tras 3 reintentos, el lote que sigue fallando queda registrado en la cola de fallidos del catálogo.
+$AY destino_fallo "$TMP/destino-delivery.json" "$(arn_cola "${URL_COLA[delivery-fallidos]}")"
+UUID_DELIVERY=$(aws lambda list-event-source-mappings --function-name consumidor-delivery:vivo \
+  --event-source-arn "$KINESIS_STREAM_ARN" --query 'EventSourceMappings[0].UUID' --output text)
+if [ -n "$UUID_DELIVERY" ] && [ "$UUID_DELIVERY" != "None" ]; then
+  # Un mapeo creado antes sin destino ante fallo lo recibe aquí.
+  if aws lambda update-event-source-mapping --uuid "$UUID_DELIVERY" \
+       --destination-config "file://$TMP/destino-delivery.json" >/dev/null; then
+    ok "Kinesis → consumidor-delivery ya existe (destino ante fallo: ${NOMBRE_COLA[delivery-fallidos]})"
+  else
+    aviso "LabRole no permitió el destino ante fallo de Kinesis (riesgo L1): la alarma del iterador avisa"
+  fi
 else
-  aws lambda create-event-source-mapping --function-name consumidor-delivery:vivo --event-source-arn "$KINESIS_STREAM_ARN" \
-    --batch-size 100 --maximum-batching-window-in-seconds 2 --starting-position LATEST \
-    --bisect-batch-on-function-error --maximum-retry-attempts 3 \
-    --function-response-types ReportBatchItemFailures >/dev/null
-  ok "Kinesis → consumidor-delivery (lote 100, ventana 2s, bisect)"
+  COMUN_KINESIS=(--function-name consumidor-delivery:vivo --event-source-arn "$KINESIS_STREAM_ARN"
+                 --batch-size 100 --maximum-batching-window-in-seconds 2 --starting-position LATEST
+                 --bisect-batch-on-function-error --maximum-retry-attempts 3
+                 --function-response-types ReportBatchItemFailures)
+  if aws lambda create-event-source-mapping "${COMUN_KINESIS[@]}" \
+       --destination-config "file://$TMP/destino-delivery.json" >/dev/null; then
+    ok "Kinesis → consumidor-delivery (lote 100, ventana 2s, bisect, destino ante fallo: ${NOMBRE_COLA[delivery-fallidos]})"
+  else
+    aviso "LabRole no permitió el destino ante fallo de Kinesis (riesgo L1): se crea sin él; la alarma del iterador avisa"
+    aws lambda create-event-source-mapping "${COMUN_KINESIS[@]}" >/dev/null
+    ok "Kinesis → consumidor-delivery (lote 100, ventana 2s, bisect)"
+  fi
 fi
 
 # ---------------------------------------------------------------------------------------------------

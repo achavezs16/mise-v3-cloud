@@ -91,7 +91,7 @@ def _contar(llamadas, servicio, orden):
 def test_primer_despliegue_crea_todo(tmp_path):
     llamadas = desplegar(tmp_path, existe=False)
     assert _contar(llamadas, "dynamodb", "create-table") == 2
-    assert _contar(llamadas, "sqs", "create-queue") == 5
+    assert _contar(llamadas, "sqs", "create-queue") == 6
     # Las colas salen del catálogo central, con su cola de fallidos y número de recepciones.
     dte = next(a for a in llamadas if a[:2] == ["sqs", "create-queue"] and "dte-emision" in a)
     assert "dte-emision" in dte
@@ -113,6 +113,11 @@ def test_primer_despliegue_crea_todo(tmp_path):
     for opcion in ("--bisect-batch-on-function-error", "--filter-criteria", "--destination-config"):
         assert opcion in streams
     assert "ReportBatchItemFailures" in streams
+    # Kinesis → consumidor-delivery: tras 3 reintentos, el lote va a la cola de fallidos del catálogo.
+    kinesis = next(a for a in llamadas if a[:2] == ["lambda", "create-event-source-mapping"] and "consumidor-delivery:vivo" in a)
+    for opcion in ("--bisect-batch-on-function-error", "--destination-config"):
+        assert opcion in kinesis
+    assert kinesis[kinesis.index("--maximum-retry-attempts") + 1] == "3"
     assert any(a[:2] == ["lambda", "delete-function"] and "semilla" in a for a in llamadas)
     valores = (RAIZ / "valores-despliegue.env").read_text(encoding="utf-8")
     assert 'URL_API="https://abc123.execute-api.us-east-1.amazonaws.com/prod"' in valores
@@ -126,6 +131,8 @@ def test_reejecucion_actualiza_sin_duplicar(tmp_path):
     assert _contar(llamadas, "lambda", "update-function-code") == 15
     assert _contar(llamadas, "lambda", "update-alias") == 15
     assert _contar(llamadas, "lambda", "create-event-source-mapping") == 0
+    # Un mapeo de Kinesis que ya existía recibe el destino ante fallo.
+    assert any(a[:2] == ["lambda", "update-event-source-mapping"] and "--destination-config" in a for a in llamadas)
     assert _contar(llamadas, "apigatewayv2", "create-route") == 0
     assert _contar(llamadas, "apigatewayv2", "update-route") == 62
     assert _contar(llamadas, "apigatewayv2", "update-authorizer") == 0  # sin GOOGLE_CLIENT_ID no se toca

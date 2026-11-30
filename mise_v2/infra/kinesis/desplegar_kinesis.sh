@@ -15,7 +15,9 @@ export AWS_PAGER=""
 STREAM_NAME="pos-delivery-stream"
 SHARDS_COUNT=2
 DLQ_NAME="pos-delivery-fallidos"
-LAMBDA_NAME="consumidor-delivery-kinesis"
+LAMBDA_NAME="consumidor-delivery"
+# Mismo alias que usa infra/cloudshell/desplegar.sh: un solo mapeo por stream, y revertir el alias revierte al consumidor.
+LAMBDA_DESTINO="${LAMBDA_NAME}:vivo"
 
 paso()  { echo; echo "==> $*"; }
 ok()    { echo "    ✔ $*"; }
@@ -65,16 +67,16 @@ paso "3. Event Source Mapping (Disparador Kinesis -> Lambda)"
 # Buscar si ya existe el mapeo
 EXISTENTE_MAPPING=$(aws lambda list-event-source-mappings \
     --event-source-arn "$STREAM_ARN" \
-    --function-name "$LAMBDA_NAME" \
+    --function-name "$LAMBDA_DESTINO" \
     --query 'EventSourceMappings[0].UUID' \
     --output text 2>/dev/null || echo "None")
 
 if [ "$EXISTENTE_MAPPING" != "None" ] && [ "$EXISTENTE_MAPPING" != "" ]; then
     ok "Event Source Mapping ya existe (UUID: $EXISTENTE_MAPPING)."
 else
-    if aws lambda get-function --function-name "$LAMBDA_NAME" >/dev/null 2>&1; then
+    if aws lambda get-alias --function-name "$LAMBDA_NAME" --name vivo >/dev/null 2>&1; then
         aws lambda create-event-source-mapping \
-            --function-name "$LAMBDA_NAME" \
+            --function-name "$LAMBDA_DESTINO" \
             --event-source-arn "$STREAM_ARN" \
             --batch-size 100 \
             --maximum-batching-window-in-seconds 2 \
@@ -85,7 +87,7 @@ else
             --function-response-types ReportBatchItemFailures >/dev/null
         ok "Event Source Mapping creado exitosamente."
     else
-        aviso "La función Lambda '$LAMBDA_NAME' aún no está creada en AWS. Puedes crearla con el código de kinesis_delivery."
+        aviso "La función '$LAMBDA_DESTINO' aún no existe: bash infra/cloudshell/desplegar.sh la crea junto con este mapeo."
     fi
 fi
 
