@@ -7,7 +7,9 @@ Recibe pedidos de delivery de plataformas (Uber Eats, Rappi, PedidosYa):
 
 Ruta adicional:
 - POST /locales/{local_id}/delivery/importar  → importa N pedidos mock desde apps de delivery vía Kinesis
+                                               (escritura: exige X-Command-Id y es idempotente)
 - GET  /locales/{local_id}/delivery/importar  → estado del stream de delivery
+- POST /locales/{local_id}/delivery/consultar → confirma qué pedidos ya persistió consumidor-delivery
 
 Manejador: lambda_function.lambda_handler
 Variables: SECRETO_WEBHOOK, TABLA_CONFIGURACION, TABLA_OPERACION, STREAM_DELIVERY_NOMBRE (opcional),
@@ -16,6 +18,7 @@ Variables: SECRETO_WEBHOOK, TABLA_CONFIGURACION, TABLA_OPERACION, STREAM_DELIVER
 
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import random
@@ -51,29 +54,44 @@ ITEMS_MENU = [
 ]
 
 
-def _generar_pedido_mock(tenant_id: str, local_id: str) -> dict:
-    """Genera un pedido de delivery realista para cualquier plataforma."""
-    plataforma = random.choice(PLATAFORMAS)
-    n_items = random.randint(1, 4)
-    items = [dict(item) for item in random.sample(ITEMS_MENU, n_items)]
+MENU_MOCK = [{**item, "producto_id": f"MOCK-{i + 1}"} for i, item in enumerate(ITEMS_MENU)]
+
+
+def _menu_del_local(L: str) -> list[dict]:
+    """Productos activos del catálogo del local: así los pedidos importados llegan a las impresoras de cocina.
+    Sin catálogo se usa el menú de ejemplo (sus productos no están en el catálogo y no se imprimen)."""
+    productos = [p for p in aws.almacen().listar(claves.TABLA_CONFIGURACION, L, "PROD#")
+                 if p.get("activo", True) and p.get("precio")]
+    return [{"nombre": p["nombre"], "precio": int(p["precio"]), "producto_id": p["producto_id"]}
+            for p in sorted(productos, key=lambda p: p["producto_id"])] or MENU_MOCK
+
+
+def _generar_pedido_mock(tenant_id: str, local_id: str, *, menu: list[dict] | None = None, azar=random,
+                         nuevo_id=ids.nuevo_ulid) -> dict:
+    """Genera un pedido de delivery realista para cualquier plataforma.
+
+    Con `azar` y `nuevo_id` deterministas (ver importar_delivery), el mismo comando genera el mismo pedido."""
+    menu = menu or MENU_MOCK
+    plataforma = azar.choice(PLATAFORMAS)
+    n_items = azar.randint(1, min(4, len(menu)))
+    items = [dict(item) for item in azar.sample(menu, n_items)]
     for item in items:
-        item["item_id"] = ids.nuevo_ulid()
-        item["producto_id"] = f"MOCK-{ITEMS_MENU.index({"nombre": item["nombre"], "precio": item["precio"]}) + 1}"
+        item["item_id"] = nuevo_id()
         item["precio_unitario"] = item["precio"]
-        item["cantidad"] = random.randint(1, 3)
+        item["cantidad"] = azar.randint(1, 3)
         item["subtotal"] = item["precio"] * item["cantidad"]
     total = sum(i["subtotal"] for i in items)
-    orden_id = f"{plataforma}-{random.randint(100000, 999999)}"
+    orden_id = f"{plataforma}-{azar.randint(100000, 999999)}"
     return {
-        "pedido_id": ids.nuevo_ulid(),
-        "command_id": ids.nuevo_ulid(),
-        "event_id": ids.nuevo_ulid(),
+        "pedido_id": nuevo_id(),
+        "command_id": nuevo_id(),
+        "event_id": nuevo_id(),
         "tenant_id": tenant_id,
         "local_id": local_id,
         "plataforma": plataforma,
         "orden_externa_id": orden_id,
-        "cliente": {"nombre": random.choice(NOMBRES), "telefono": f"+569{random.randint(10000000,99999999)}"},
-        "direccion_despacho": random.choice(CALLES),
+        "cliente": {"nombre": azar.choice(NOMBRES), "telefono": f"+569{azar.randint(10000000, 99999999)}"},
+        "direccion_despacho": azar.choice(CALLES),
         "items": items,
         "subtotal": total,
         "propina": 0,
@@ -138,9 +156,12 @@ def recibir(peticion):
     }
 
 
-@app.ruta("POST /locales/{local_id}/delivery/importar")
+@app.ruta("POST /locales/{local_id}/delivery/importar", escritura=True)
 def importar_delivery(peticion):
-    """Importa pedidos mock de apps de delivery hacia Kinesis (flujo masivo desde el panel admin)."""
+    """Importa pedidos mock de apps de delivery hacia Kinesis (flujo masivo desde el panel admin).
+
+    Idempotente por X-Command-Id: los pedidos (identificadores y contenido) se derivan del comando, así que
+    un reintento publica los mismos pedidos y consumidor-delivery descarta los repetidos por su CMD#."""
     ctx = api.contexto(peticion, accion="admin.estructura")
     local_id = ctx.local_id
     tenant_id = ctx.tenant_id
@@ -167,9 +188,16 @@ def importar_delivery(peticion):
     fallidos = 0
     pedidos_enviados = []
     t0 = time.time()
+    menu = _menu_del_local(ctx.L)
+    azar = random.Random(peticion.command_id)
+    indices = itertools.count()
+
+    def nuevo_id() -> str:
+        return ids.ulid_derivado(peticion.command_id, next(indices))
 
     for i in range(0, cantidad, LOTE):
-        pedidos_lote = [_generar_pedido_mock(tenant_id, local_id) for _ in range(min(LOTE, cantidad - i))]
+        pedidos_lote = [_generar_pedido_mock(tenant_id, local_id, menu=menu, azar=azar, nuevo_id=nuevo_id)
+                        for _ in range(min(LOTE, cantidad - i))]
         registros = [
             {
                 "Data": json.dumps(p, ensure_ascii=False).encode("utf-8"),

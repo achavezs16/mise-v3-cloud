@@ -1,4 +1,6 @@
 import { leer, pedir } from "@/api/cliente"
+import { crearComando, type Comando } from "@/api/comandos"
+import { escribir } from "@/api/escribir"
 import { L } from "@/api/rutas"
 
 export interface EstadoDelivery {
@@ -26,10 +28,11 @@ export interface ResultadoImportacion {
 export const estadoDelivery = (localId: string): Promise<EstadoDelivery> =>
   leer<EstadoDelivery>(`${L(localId)}/delivery/importar`)
 
-export const importarDelivery = (localId: string, cantidad: number): Promise<ResultadoImportacion> =>
-  pedir<ResultadoImportacion>("POST", `${L(localId)}/delivery/importar`, {
-    cuerpo: { cantidad },
-  }).then((r) => r.datos)
+/** Una intención de importar: la pantalla conserva el comando para reintentar con el mismo X-Command-Id. */
+export const comandoImportarDelivery = (localId: string, cantidad: number): Comando =>
+  crearComando(localId, "POST", `${L(localId)}/delivery/importar`, { cantidad })
+
+export const importarDelivery = (c: Comando): Promise<ResultadoImportacion> => escribir<ResultadoImportacion>(c)
 
 
 export interface PedidoDeliveryPersistido {

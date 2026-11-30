@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
 import { turnoActual } from "@/api/caja"
-import { importarDelivery, estadoDelivery, consultarDelivery, type EstadoDelivery, type ResultadoImportacion, type SeguimientoDelivery } from "@/api/delivery"
+import type { Comando } from "@/api/comandos"
+import { comandoImportarDelivery, importarDelivery, estadoDelivery, consultarDelivery, type EstadoDelivery, type ResultadoImportacion, type SeguimientoDelivery } from "@/api/delivery"
 import type { Turno } from "@/api/tipos"
 import { dia, type ResumenDia } from "@/api/reportes"
 import { Aviso } from "@/components/comun/Aviso"
@@ -39,6 +40,8 @@ export default function DashboardPage() {
   const [streamEstado, setStreamEstado] = useState<EstadoDelivery | null>(null)
   const [cantidad, setCantidad] = useState(50)
   const [importando, setImportando] = useState(false)
+  // Importación que falló: se reintenta con el mismo comando (mismo X-Command-Id, sin duplicar pedidos).
+  const [importacionPendiente, setImportacionPendiente] = useState<Comando | null>(null)
   const [resultado, setResultado] = useState<ResultadoImportacion | null>(null)
   const [errorDelivery, setErrorDelivery] = useState<string | null>(null)
   const [seguimiento, setSeguimiento] = useState<SeguimientoDelivery | null>(null)
@@ -60,8 +63,13 @@ export default function DashboardPage() {
     setFilasVisibles(0)
     setAvisoSeguimiento(null)
     setVerificando(false)
+    const comando = importacionPendiente?.cuerpo.cantidad === cantidad
+      ? importacionPendiente
+      : comandoImportarDelivery(localId, cantidad)
+    setImportacionPendiente(comando)
     try {
-      const res = await importarDelivery(localId, cantidad)
+      const res = await importarDelivery(comando)
+      setImportacionPendiente(null)
       setResultado(res)
       setVerificando(res.pedido_ids.length > 0)
     } catch (e: unknown) {
