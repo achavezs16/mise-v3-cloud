@@ -23,7 +23,7 @@ cd "$RAIZ"
 TMP="${POS_TMP:-$(mktemp -d)}"   # POS_TMP solo lo usan las pruebas locales
 mkdir -p "$TMP"
 AY="python3 infra/cloudshell/ayudante.py"
-VALORES="$RAIZ/valores-despliegue.env"
+VALORES="${POS_VALORES:-$RAIZ/valores-despliegue.env}"   # POS_VALORES solo lo usan las pruebas locales
 
 paso()  { echo; echo "==> $*"; }
 ok()    { echo "    ✔ $*"; }

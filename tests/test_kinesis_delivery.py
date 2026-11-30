@@ -11,10 +11,11 @@ Verifica:
 import pytest
 from fastapi.testclient import TestClient
 
+from kinesis_delivery import api as api_demo
 from kinesis_delivery.api import app
 from kinesis_delivery.consumer import ConsumidorKinesisDelivery
 from kinesis_delivery.kinesis_engine import ClienteKinesis
-from kinesis_delivery.mise_db import AlmacenMiseDB
+from kinesis_delivery.mise_db import AlmacenMiseDB, db_mise
 from kinesis_delivery.mock_data import generar_lote_delivery_mock, generar_pedido_delivery_mock
 
 
@@ -104,9 +105,18 @@ def test_almacen_mise_db_idempotencia_y_outbox(tmp_path):
     assert stats["tickets_cocina_pendientes"] == 1
 
 
+@pytest.fixture
+def bd_temporal(tmp_path, monkeypatch):
+    """La BD compartida (db_mise) de la API y del consumidor, vacía y guardada en tmp_path: las pruebas no
+    tocan kinesis_delivery/bd_mise_almacen.json."""
+    monkeypatch.setattr(db_mise, "archivo_persistencia", tmp_path / "bd_mise_almacen.json")
+    monkeypatch.setattr(db_mise, "tabla_operacion", {})
+    return db_mise
+
+
 # --- 4. Pruebas del Consumidor ---
 
-def test_consumidor_kinesis_hacia_bd(tmp_path):
+def test_consumidor_kinesis_hacia_bd(bd_temporal):
     cliente = ClienteKinesis(forzar_local=True)
     nombre_stream = "stream-consumidor-test"
     cliente.crear_stream(nombre_stream, shards=2)
@@ -124,7 +134,11 @@ def test_consumidor_kinesis_hacia_bd(tmp_path):
 
 # --- 5. Pruebas de la API FastAPI ---
 
-def test_api_fastapi_endpoints():
+def test_api_fastapi_endpoints(bd_temporal, monkeypatch):
+    # Simulador de Kinesis en memoria aunque el equipo tenga credenciales de AWS: la prueba nunca escribe en AWS.
+    cliente = ClienteKinesis(forzar_local=True)
+    monkeypatch.setattr(api_demo, "cliente_kinesis", cliente)
+    monkeypatch.setattr(api_demo, "consumidor", ConsumidorKinesisDelivery(cliente))
     client = TestClient(app)
 
     # Estado Kinesis

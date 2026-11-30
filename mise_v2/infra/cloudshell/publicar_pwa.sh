@@ -17,7 +17,7 @@ export AWS_PAGER=""
 
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$RAIZ"
-VALORES="$RAIZ/valores-despliegue.env"
+VALORES="${POS_VALORES:-$RAIZ/valores-despliegue.env}"   # POS_VALORES solo lo usan las pruebas locales
 DIST="${PWA_DIST:-$RAIZ/pwa/dist}"   # PWA_DIST solo lo usan las pruebas locales
 
 [ -f "$VALORES" ] || { echo "ERROR: falta valores-despliegue.env. Ejecuta antes infra/cloudshell/desplegar.sh"; exit 1; }
