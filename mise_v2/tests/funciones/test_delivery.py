@@ -544,3 +544,66 @@ def test_seguimiento_delivery_aislamiento(nube, monkeypatch):
     assert datos["persistidos"] == 0
     assert datos["pendientes"] == 1
     assert datos["pedidos"] == []
+
+
+# --- impresión en cocina y registro de fallos ---
+
+def pedido_con_items(productor, items):
+    pedido = productor._generar_pedido_mock("demo", "local_01")
+    pedido["items"] = [
+        {"item_id": f"it{i}", "producto_id": producto_id, "nombre": nombre, "precio_unitario": precio,
+         "cantidad": cantidad, "subtotal": precio * cantidad, "notas": notas}
+        for i, (producto_id, nombre, precio, cantidad, notas) in enumerate(items)
+    ]
+    pedido["subtotal"] = pedido["total"] = sum(i["subtotal"] for i in pedido["items"])
+    return pedido
+
+
+def test_delivery_imprime_en_cocina(nube):
+    from pos_dominio import impresion
+
+    productor = cargar("pedidos-externos")
+    consumidor = cargar("consumidor-delivery")
+
+    # pizza → cuarto cocina → impresora imp_cocina; bebida → cuarto barra, sin impresora.
+    pedido = pedido_con_items(productor, [("pizza", "Pizza", 8000, 2, "sin aceitunas"),
+                                          ("bebida", "Bebida", 1500, 1, "")])
+
+    assert consumidor.lambda_handler(evento_kinesis([pedido]), None)["batchItemFailures"] == []
+
+    almacen = AlmacenDynamo(nube.dynamo)
+    L = claves.local("demo", "local_01")
+
+    [trabajo] = almacen.consultar(claves.TABLA_OPERACION, claves.impresora(L, "imp_cocina"), prefijo="PEND#")
+    assert trabajo["pedido_id"] == pedido["pedido_id"]
+    assert trabajo["tipo"] == "comanda" and trabajo["estado"] == "pendiente"
+    assert trabajo["GSI1PK"] == claves.VIGILAR_IMPRESION
+    assert [linea["nombre"] for linea in trabajo["lineas"]] == ["Pizza"]
+
+    texto = impresion.contenido(trabajo)
+    assert "2 x Pizza" in texto and "sin aceitunas" in texto and pedido["orden_externa_id"] in texto
+
+    guardado = almacen.pedido(L, pedido["pedido_id"])
+    assert guardado.n_tandas == 1
+    assert {i.estado for i in guardado.items} == {"enviado"}
+
+    evento = almacen.consultar(claves.TABLA_OPERACION, claves.eventos(L), prefijo="EVT#")[0]
+    assert {(r["cuarto_id"], r["estado"]) for r in evento["datos"]["impresion"]} == {
+        ("cocina", "encolada"), ("barra", "sin_impresora")}
+
+
+def test_delivery_registra_el_fallo(nube):
+    consumidor = cargar("consumidor-delivery")
+
+    invalido = {"tenant_id": "demo", "local_id": "local_01", "plataforma": "rappi", "orden_externa_id": "RAPPI-1",
+                "pedido_id": "p-sin-items", "items": [], "subtotal": 0, "total": 0}
+
+    resultado = consumidor.lambda_handler(evento_kinesis([invalido]), None)
+    assert resultado["batchItemFailures"] == [{"itemIdentifier": "1"}]
+
+    L = claves.local("demo", "local_01")
+    [fallo] = AlmacenDynamo(nube.dynamo).consultar(claves.TABLA_OPERACION, claves.fallos(L), prefijo="FALLO#")
+    assert fallo["consumidor"] == "consumidor-delivery"
+    assert fallo["canal"] == "delivery"
+    assert fallo["origen"] == "codigo"
+    assert "p-sin-items" in fallo["referencia"]
