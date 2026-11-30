@@ -101,7 +101,7 @@ def test_primer_despliegue_crea_todo(tmp_path):
     assert _contar(llamadas, "apigatewayv2", "create-integration") == 10
     assert _contar(llamadas, "apigatewayv2", "create-route") == 62
     assert _contar(llamadas, "apigatewayv2", "create-deployment") == 1
-    assert _contar(llamadas, "cloudwatch", "put-metric-alarm") == 9
+    assert _contar(llamadas, "cloudwatch", "put-metric-alarm") == 11
     assert _contar(llamadas, "athena", "start-query-execution") == 4
     salud = next(a for a in llamadas if a[:2] == ["apigatewayv2", "create-route"] and "GET /salud" in a)
     assert salud[salud.index("--authorization-type") + 1] == "NONE"
@@ -118,6 +118,8 @@ def test_primer_despliegue_crea_todo(tmp_path):
     for opcion in ("--bisect-batch-on-function-error", "--destination-config"):
         assert opcion in kinesis
     assert kinesis[kinesis.index("--maximum-retry-attempts") + 1] == "3"
+    alarmas = {a[a.index("--alarm-name") + 1] for a in llamadas if a[:2] == ["cloudwatch", "put-metric-alarm"]}
+    assert {"pos-iterador-delivery", "pos-fallidos-delivery"} <= alarmas
     assert any(a[:2] == ["lambda", "delete-function"] and "semilla" in a for a in llamadas)
     valores = (RAIZ / "valores-despliegue.env").read_text(encoding="utf-8")
     assert 'URL_API="https://abc123.execute-api.us-east-1.amazonaws.com/prod"' in valores

@@ -495,11 +495,15 @@ alarma pos-errores-lambda AWS/Lambda Errors Sum 300 0 GreaterThanThreshold
 alarma pos-limitaciones-lambda AWS/Lambda Throttles Sum 300 0 GreaterThanThreshold
 alarma pos-iterador-streams AWS/Lambda IteratorAge Maximum 60 60000 GreaterThanThreshold \
   Name=FunctionName,Value=procesador-eventos
+alarma pos-iterador-delivery AWS/Lambda IteratorAge Maximum 60 60000 GreaterThanThreshold \
+  Name=FunctionName,Value=consumidor-delivery
+alarma pos-fallidos-delivery AWS/SQS ApproximateNumberOfMessagesVisible Maximum 300 1 GreaterThanOrEqualToThreshold \
+  Name=QueueName,Value="${NOMBRE_COLA[delivery-fallidos]}"
 $AY alarma_5xx "$TMP/alarma5xx.json" "$API_ID"
 aws cloudwatch put-metric-alarm --alarm-name pos-api-5xx --metrics "file://$TMP/alarma5xx.json" --evaluation-periods 1 \
   --datapoints-to-alarm 1 --threshold 1 --comparison-operator GreaterThanThreshold --treat-missing-data notBreaching \
   --alarm-actions "$TEMA_ALERTAS"
-ok "9 alarmas"
+ok "11 alarmas"
 
 # ---------------------------------------------------------------------------------------------------
 PWA_DIST_ACTUAL="${PWA_DIST:-$RAIZ/pwa/dist}"   # PWA_DIST solo lo usan las pruebas locales
