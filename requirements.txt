@@ -1,0 +1,11 @@
+# Herramientas locales de la raíz (kinesis_delivery/, generador_mock_delivery/, cli_kinesis.py) y sus pruebas.
+#   python -m venv .venv
+#   .venv\Scripts\pip install -r requirements.txt
+#   .venv\Scripts\python -m pytest tests
+# La integración en AWS (mise_v2/) tiene sus propias dependencias de prueba en mise_v2/requirements-dev.txt.
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+boto3==1.43.113
+pytest==9.1.1
+httpx==0.29.0
