@@ -1,8 +1,8 @@
--- Tabla externa de Amazon Athena para eventos de Delivery procesados desde Kinesis / Firehose.
--- Ubicación en S3 particionada por cliente y fecha.
+-- Tabla externa de Amazon Athena con los pedidos de delivery: procesador-eventos escribe un JSON.gz por
+-- cada evento delivery.ingresado en delivery/tenant=<t>/fecha=<yyyy-mm-dd>/ (efectos.clave_delivery).
 --
--- Antes de ejecutar: reemplaza <BUCKET_ARCHIVO> por el bucket real (pos-archivo-<cuenta>).
--- Editor de consultas de Athena -> pegar y ejecutar.
+-- La crea infra/cloudshell/desplegar.sh (paso 13), reemplazando <BUCKET_ARCHIVO> por pos-archivo-<cuenta>.
+-- A mano: reemplaza <BUCKET_ARCHIVO>, pega en el editor de consultas de Athena y ejecuta.
 
 CREATE DATABASE IF NOT EXISTS pos;
 

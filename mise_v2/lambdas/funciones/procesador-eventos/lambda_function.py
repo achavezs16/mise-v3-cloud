@@ -5,6 +5,7 @@ Efectos de cada evento, todos idempotentes por event_id:
    con condición, para que un reintento no cuente dos veces.
 2. Archivo histórico JSON.gz en S3 (clave determinista: sobrescribir es inocuo).
 3. Comprobante HTML de la venta en S3 (clave determinista).
+   delivery.ingresado: además, un JSON.gz en delivery/ para la tabla pos.delivery_eventos de Athena.
 4. venta.cerrada -> mensaje a dte-emision (emision-dte es idempotente por venta_id).
 5. Avisos por SNS: la marca L#PROC / SNS#<event_id> se escribe DESPUÉS de publicar. Puede llegar
    un correo duplicado, pero nunca se pierde uno.
@@ -65,6 +66,13 @@ def aplicar_archivo(evento: dict) -> None:
               tipo="application/json", codificacion="gzip")
 
 
+def aplicar_delivery(evento: dict) -> None:
+    clave = efectos.clave_delivery(evento)
+    if clave:
+        aws.subir(os.environ["BUCKET_ARCHIVO"], clave, efectos.contenido_delivery(evento),
+                  tipo="application/json", codificacion="gzip")
+
+
 def aplicar_venta(evento: dict) -> None:
     if evento["tipo"] != "venta.cerrada":
         return
@@ -95,6 +103,7 @@ def procesar(evento: dict) -> None:
     logs.correlacion(event_id=evento["event_id"], tenant_id=evento["tenant_id"], local_id=evento["local_id"])
     aplicar_agregados(evento)
     aplicar_archivo(evento)
+    aplicar_delivery(evento)
     aplicar_venta(evento)
     aplicar_avisos(evento)
 

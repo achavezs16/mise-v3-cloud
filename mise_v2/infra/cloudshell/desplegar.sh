@@ -454,19 +454,21 @@ ok "desplegado en $URL_API"
 guardar URL_API "$URL_API"
 
 # ---------------------------------------------------------------------------------------------------
-paso "13. Athena: tabla del archivo histórico"
-CANTIDAD=$($AY sentencias_sql infra/athena/eventos.sql "$ARCHIVO" "$TMP/sql")
-for i in $(seq 1 "$CANTIDAD"); do
-  QID=$(aws athena start-query-execution --query-string "$(cat "$TMP/sql/$i.sql")" \
-    --result-configuration "OutputLocation=s3://${ARCHIVO}/athena-resultados/" --query QueryExecutionId --output text)
-  for _ in $(seq 1 30); do
-    ESTADO=$(aws athena get-query-execution --query-execution-id "$QID" --query QueryExecution.Status.State --output text)
-    case "$ESTADO" in SUCCEEDED|FAILED|CANCELLED) break ;; esac
-    sleep 2
+paso "13. Athena: tablas del archivo histórico y de delivery"
+for TABLA_SQL in eventos delivery_eventos; do
+  CANTIDAD=$($AY sentencias_sql "infra/athena/$TABLA_SQL.sql" "$ARCHIVO" "$TMP/sql-$TABLA_SQL")
+  for i in $(seq 1 "$CANTIDAD"); do
+    QID=$(aws athena start-query-execution --query-string "$(cat "$TMP/sql-$TABLA_SQL/$i.sql")" \
+      --result-configuration "OutputLocation=s3://${ARCHIVO}/athena-resultados/" --query QueryExecutionId --output text)
+    for _ in $(seq 1 30); do
+      ESTADO=$(aws athena get-query-execution --query-execution-id "$QID" --query QueryExecution.Status.State --output text)
+      case "$ESTADO" in SUCCEEDED|FAILED|CANCELLED) break ;; esac
+      sleep 2
+    done
+    if [ "$ESTADO" = "SUCCEEDED" ]; then ok "$TABLA_SQL: sentencia $i de $CANTIDAD"
+    else aviso "$TABLA_SQL, sentencia $i: $ESTADO — $(aws athena get-query-execution --query-execution-id "$QID" \
+           --query QueryExecution.Status.StateChangeReason --output text)"; fi
   done
-  if [ "$ESTADO" = "SUCCEEDED" ]; then ok "sentencia $i de $CANTIDAD"
-  else aviso "sentencia $i: $ESTADO — $(aws athena get-query-execution --query-execution-id "$QID" \
-         --query QueryExecution.Status.StateChangeReason --output text)"; fi
 done
 
 # ---------------------------------------------------------------------------------------------------

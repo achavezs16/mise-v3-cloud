@@ -6,7 +6,7 @@ Por cada pedido de delivery, en una sola transacción de `operacion`:
 3. Un trabajo de impresión PEND#<trabajo> por cada impresora de cocina, con el mismo criterio que
    `pedidos` al enviar una tanda: producto del catálogo → cuarto → impresora activa. Un producto que no
    está en el catálogo o un cuarto sin impresora no genera trabajo (`sin_impresora`).
-4. Evento delivery.ingresado (outbox).
+4. Evento delivery.ingresado (outbox), con los datos que archiva procesador-eventos para Athena.
 
 Disparador: Stream `pos-delivery-stream` con EventSourceMapping de AWS Lambda (destino ante fallo:
 cola pos-delivery-fallidos del catálogo).
@@ -197,7 +197,7 @@ def procesar_registro_kinesis(datos_pedido: dict[str, Any], dynamodb_client) -> 
         }))
         impresion.append({"cuarto_id": cuarto_id, "cuarto": nombre_cuarto, "estado": "encolada"})
 
-    # 6. Evento Outbox para auditoría y analítica.
+    # 6. Evento Outbox para auditoría y analítica (procesador-eventos lo archiva en eventos/ y delivery/).
     transact_items.append(_put({
         "PK": pk_evt,
         "SK": f"EVT#{event_id}",
@@ -219,6 +219,15 @@ def procesar_registro_kinesis(datos_pedido: dict[str, Any], dynamodb_client) -> 
             "plataforma": plataforma.lower(),
             "orden_externa_id": orden_externa_id,
             "total": int(datos_pedido["total"]),
+            "subtotal": int(datos_pedido["subtotal"]),
+            "propina": int(datos_pedido.get("propina", 0)),
+            "metodo_pago": datos_pedido.get("metodo_pago", ""),
+            "recibido_en": recibido_en,
+            "cliente_nombre": cliente.get("nombre", ""),
+            "cliente_telefono": cliente.get("telefono", ""),
+            "cliente_direccion": cliente.get("direccion") or datos_pedido.get("direccion_despacho", ""),
+            "repartidor_nombre": repartidor.get("nombre", ""),
+            "items_count": len(items),
             "impresion": impresion,
         },
     }))

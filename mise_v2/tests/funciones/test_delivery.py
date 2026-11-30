@@ -546,7 +546,7 @@ def test_seguimiento_delivery_aislamiento(nube, monkeypatch):
     assert datos["pedidos"] == []
 
 
-# --- impresión en cocina, registro de fallos e idempotencia de la importación ---
+# --- impresión en cocina, registro de fallos, idempotencia de la importación y archivo para Athena ---
 
 def pedido_con_items(productor, items):
     pedido = productor._generar_pedido_mock("demo", "local_01")
@@ -679,3 +679,39 @@ def test_importacion_exige_command_id(nube, monkeypatch):
     assert respuesta["statusCode"] == 422, respuesta
     assert json.loads(respuesta["body"])["codigo"] == "COMMAND_ID_INVALIDO"
     assert not kinesis.registros
+
+
+def test_archivo_delivery_para_athena(nube):
+    import gzip
+    from pos_dominio import efectos
+    from pos_dominio.infra.dynamodb import desde_item
+
+    productor = cargar("pedidos-externos")
+    consumidor = cargar("consumidor-delivery")
+    procesador = cargar("procesador-eventos")
+
+    pedido = pedido_con_items(productor, [("pizza", "Pizza", 8000, 1, "")])
+    assert consumidor.lambda_handler(evento_kinesis([pedido]), None)["batchItemFailures"] == []
+
+    L = claves.local("demo", "local_01")
+    registro = nube.dynamo.get_item(
+        TableName="operacion",
+        Key={"PK": {"S": claves.eventos(L)}, "SK": {"S": claves.sk_evento(pedido["event_id"])}},
+    )["Item"]
+    resultado = procesador.lambda_handler({"Records": [{
+        "eventName": "INSERT", "dynamodb": {"SequenceNumber": "1", "NewImage": registro}}]}, None)
+    assert resultado["batchItemFailures"] == []
+
+    evento = desde_item(registro)
+    clave = efectos.clave_delivery(evento)
+    assert clave.startswith(f"delivery/tenant=demo/fecha={efectos.fecha_del_evento(evento)}/")
+
+    fila = json.loads(gzip.decompress(nube.s3.get_object(Bucket=nube.bucket, Key=clave)["Body"].read()))
+    assert fila["event_id"] == pedido["event_id"]
+    assert fila["pedido_id"] == pedido["pedido_id"]
+    assert fila["total"] == pedido["total"] and fila["items_count"] == 1
+    assert fila["cliente_nombre"] == pedido["cliente"]["nombre"]
+    assert fila["cliente_direccion"] == pedido["direccion_despacho"]
+
+    # Los demás eventos no se archivan en delivery/.
+    assert efectos.clave_delivery({**evento, "tipo": "venta.cerrada"}) is None

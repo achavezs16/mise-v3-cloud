@@ -105,6 +105,7 @@ RUTAS: tuple[Ruta, ...] = (
          "Reaplicación en orden por mesa"),
     Ruta("pedido de plataforma de delivery", "delivery", "consumidor-delivery",
          "Registro del pedido y trabajos de impresión en cocina"),
+    Ruta("delivery.ingresado", "eventos", "procesador-eventos", "Archivo de delivery para Athena (delivery/)"),
     Ruta("turno.cerrado", "avisos", "destinos con la regla", "Aviso cierre_con_diferencia",
          "solo si hay diferencia de efectivo"),
     Ruta("dte.rechazado", "avisos", "destinos con la regla", "Aviso documento_rechazado"),

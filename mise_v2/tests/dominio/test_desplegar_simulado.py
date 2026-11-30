@@ -102,7 +102,7 @@ def test_primer_despliegue_crea_todo(tmp_path):
     assert _contar(llamadas, "apigatewayv2", "create-route") == 62
     assert _contar(llamadas, "apigatewayv2", "create-deployment") == 1
     assert _contar(llamadas, "cloudwatch", "put-metric-alarm") == 9
-    assert _contar(llamadas, "athena", "start-query-execution") == 2
+    assert _contar(llamadas, "athena", "start-query-execution") == 4
     salud = next(a for a in llamadas if a[:2] == ["apigatewayv2", "create-route"] and "GET /salud" in a)
     assert salud[salud.index("--authorization-type") + 1] == "NONE"
     privada = next(a for a in llamadas if a[:2] == ["apigatewayv2", "create-route"] and "GET /yo" in a)

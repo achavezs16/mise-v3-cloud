@@ -61,6 +61,25 @@ def contenido_archivo(evento: dict) -> bytes:
     return gzip.compress((json.dumps(fila, ensure_ascii=False) + "\n").encode("utf-8"), mtime=0)
 
 
+CAMPOS_DELIVERY = ("pedido_id", "plataforma", "orden_externa_id", "total", "subtotal", "propina", "metodo_pago",
+                   "recibido_en", "cliente_nombre", "cliente_telefono", "cliente_direccion", "repartidor_nombre",
+                   "items_count")
+
+
+def clave_delivery(evento: dict) -> str | None:
+    """Archivo del pedido de delivery para la tabla pos.delivery_eventos de Athena; None si no corresponde."""
+    if evento["tipo"] != "delivery.ingresado":
+        return None
+    return f"delivery/tenant={evento['tenant_id']}/fecha={fecha_del_evento(evento)}/{evento['event_id']}.json.gz"
+
+
+def contenido_delivery(evento: dict) -> bytes:
+    datos = evento.get("datos", {})
+    fila = {"event_id": evento.get("event_id"), "tenant_id": evento.get("tenant_id"), "local_id": evento.get("local_id"),
+            **{campo: datos.get(campo) for campo in CAMPOS_DELIVERY}}
+    return gzip.compress((json.dumps(fila, ensure_ascii=False) + "\n").encode("utf-8"), mtime=0)
+
+
 def clave_comprobante(evento: dict) -> str:
     datos = evento["datos"]
     return (f"comprobantes/tenant={evento['tenant_id']}/local={evento['local_id']}/"
