@@ -163,12 +163,13 @@ publicada. `LOG_LEVEL` es opcional (por defecto `WARNING`).
 | `impresion` | 10 s | 256 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION`, `IMPRESION_ASCII` (opcional) | API |
 | `contingencia` | 10 s | 128 MB | `COLA_CONTINGENCIA_URL` | API · **concurrencia reservada 5** |
 | `reservas` | 10 s | 128 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION` | API |
-| `pedidos-externos` | 10 s | 128 MB | `SECRETO_WEBHOOK`, `TABLA_OPERACION`, `TABLA_CONFIGURACION` | API |
+| `pedidos-externos` | 10 s | 128 MB | `SECRETO_WEBHOOK`, `TABLA_OPERACION`, `TABLA_CONFIGURACION`, `STREAM_DELIVERY_ACTIVO`, `STREAM_DELIVERY_NOMBRE` | API |
 | `mensajeria` | 15 s | 256 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION`, `TEMA_DUENO_ARN`, `ESPERA_SQS_SEGUNDOS` (opcional, por defecto 1) | API |
 | `procesador-eventos` | 60 s | 256 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION`, `BUCKET_ARCHIVO`, `COLA_DTE_URL`, `TEMA_DUENO_ARN`, `TEMA_ALERTAS_ARN` | Streams de `operacion` |
 | `emision-dte` | 30 s | 256 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION`, `COLA_DTE_URL`, `MAX_RECEPCIONES`=`5`, `DTE_MODO`=`ok`, `DTE_TASA_FALLA`=`1`, `DTE_LATENCIA_MS`=`0` | SQS `dte-emision` |
 | `drenador-contingencia` | 30 s | 256 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION` | SQS `contingencia-comandas.fifo` |
 | `tareas-programadas` | 60 s | 256 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION`, `COLA_DTE_URL`, `TEMA_DUENO_ARN`, `TEMA_ALERTAS_ARN` | EventBridge `rate(5 minutes)` |
+| `consumidor-delivery` | 30 s | 256 MB | `TABLA_OPERACION`, `TABLA_CONFIGURACION` | Kinesis `pos-delivery-stream` |
 
 `caja` y `administracion` llevan 512 MB porque verificar o definir un código de autorización usa
 PBKDF2 de 200.000 iteraciones, y en Lambda la CPU crece con la memoria.
@@ -191,6 +192,7 @@ código que consume eventos.
 | SQS `dte-emision` → `emision-dte` | lote 5; ventana 0; **informar fallos de elementos del lote: sí**; **concurrencia máxima: 2** (el mínimo que permite Lambda; respeta el límite del proveedor) |
 | SQS `contingencia-comandas.fifo` → `drenador-contingencia` | lote 10; **informar fallos de elementos del lote: sí** |
 | EventBridge `pos-tareas-programadas` → `tareas-programadas` | regla programada (no Scheduler), expresión `rate(5 minutes)` |
+| Kinesis `pos-delivery-stream` → `consumidor-delivery` | posición inicial `LATEST`; lote 100; ventana de lote 2 s; **dividir el lote ante error: sí**; **reintentos: 3**; **destino ante fallo: cola SQS estándar `pos-delivery-fallidos`**; **informar fallos de elementos del lote: sí** |
 
 ## 9. Colas
 
@@ -204,6 +206,7 @@ colas desde él y una prueba comprueba que esta tabla dice lo mismo.
 | `contingencia-comandas.fifo` | **FIFO**, sin deduplicación por contenido | **360 s** | 14 días | `contingencia-comandas-fallidos.fifo` (**FIFO**), **15 recepciones** (≈ 90 min de reintentos) |
 | `contingencia-comandas-fallidos.fifo` | **FIFO** | 30 s | 14 días | — |
 | `procesador-eventos-fallidos` | estándar | 30 s | 14 días | — (destino ante fallo del Streams) |
+| `pos-delivery-fallidos` | estándar | 30 s | 14 días | — (destino ante fallo de Kinesis `pos-delivery-stream`) |
 
 La cola de fallidos debe ser del mismo tipo que la principal (FIFO con FIFO). El nombre de una cola
 FIFO debe terminar en `.fifo`.

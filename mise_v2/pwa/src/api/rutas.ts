@@ -58,6 +58,7 @@ export const RUTAS_USADAS = [
   "POST /locales/{local_id}/mensajeria/fallidos/{mensaje_id}/descartar",
   "POST /locales/{local_id}/delivery/importar",
   "GET /locales/{local_id}/delivery/importar",
+  "POST /locales/{local_id}/delivery/consultar",
   "GET /locales/{local_id}/reportes/turnos",
   "GET /locales/{local_id}/reportes/turnos/{turno_id}",
   "GET /locales/{local_id}/reportes/dias/{fecha}",

@@ -23,7 +23,7 @@ cd "$RAIZ"
 TMP="${POS_TMP:-$(mktemp -d)}"   # POS_TMP solo lo usan las pruebas locales
 mkdir -p "$TMP"
 AY="python3 infra/cloudshell/ayudante.py"
-VALORES="$RAIZ/valores-despliegue.env"
+VALORES="${POS_VALORES:-$RAIZ/valores-despliegue.env}"   # POS_VALORES solo lo usan las pruebas locales
 
 paso()  { echo; echo "==> $*"; }
 ok()    { echo "    ✔ $*"; }
@@ -315,14 +315,31 @@ if ! aws kinesis describe-stream-summary --stream-name "$KINESIS_STREAM_NAME" >/
 fi
 KINESIS_STREAM_ARN=$(aws kinesis describe-stream-summary --stream-name "$KINESIS_STREAM_NAME" --query 'StreamDescriptionSummary.StreamARN' --output text)
 ok "Kinesis stream: $KINESIS_STREAM_NAME"
-if mapeo_existe consumidor-delivery "$KINESIS_STREAM_ARN"; then
-  ok "Kinesis → consumidor-delivery ya existe"
+# Tras 3 reintentos, el lote que sigue fallando queda registrado en la cola de fallidos del catálogo.
+$AY destino_fallo "$TMP/destino-delivery.json" "$(arn_cola "${URL_COLA[delivery-fallidos]}")"
+UUID_DELIVERY=$(aws lambda list-event-source-mappings --function-name consumidor-delivery:vivo \
+  --event-source-arn "$KINESIS_STREAM_ARN" --query 'EventSourceMappings[0].UUID' --output text)
+if [[ -n "$UUID_DELIVERY" && "$UUID_DELIVERY" != "None" ]]; then
+  # Un mapeo creado antes sin destino ante fallo lo recibe aquí.
+  if aws lambda update-event-source-mapping --uuid "$UUID_DELIVERY" \
+       --destination-config "file://$TMP/destino-delivery.json" >/dev/null; then
+    ok "Kinesis → consumidor-delivery ya existe (destino ante fallo: ${NOMBRE_COLA[delivery-fallidos]})"
+  else
+    aviso "LabRole no permitió el destino ante fallo de Kinesis (riesgo L1): la alarma del iterador avisa"
+  fi
 else
-  aws lambda create-event-source-mapping --function-name consumidor-delivery:vivo --event-source-arn "$KINESIS_STREAM_ARN" \
-    --batch-size 100 --maximum-batching-window-in-seconds 2 --starting-position LATEST \
-    --bisect-batch-on-function-error --maximum-retry-attempts 3 \
-    --function-response-types ReportBatchItemFailures >/dev/null
-  ok "Kinesis → consumidor-delivery (lote 100, ventana 2s, bisect)"
+  COMUN_KINESIS=(--function-name consumidor-delivery:vivo --event-source-arn "$KINESIS_STREAM_ARN"
+                 --batch-size 100 --maximum-batching-window-in-seconds 2 --starting-position LATEST
+                 --bisect-batch-on-function-error --maximum-retry-attempts 3
+                 --function-response-types ReportBatchItemFailures)
+  if aws lambda create-event-source-mapping "${COMUN_KINESIS[@]}" \
+       --destination-config "file://$TMP/destino-delivery.json" >/dev/null; then
+    ok "Kinesis → consumidor-delivery (lote 100, ventana 2s, bisect, destino ante fallo: ${NOMBRE_COLA[delivery-fallidos]})"
+  else
+    aviso "LabRole no permitió el destino ante fallo de Kinesis (riesgo L1): se crea sin él; la alarma del iterador avisa"
+    aws lambda create-event-source-mapping "${COMUN_KINESIS[@]}" >/dev/null
+    ok "Kinesis → consumidor-delivery (lote 100, ventana 2s, bisect)"
+  fi
 fi
 
 # ---------------------------------------------------------------------------------------------------
@@ -437,19 +454,21 @@ ok "desplegado en $URL_API"
 guardar URL_API "$URL_API"
 
 # ---------------------------------------------------------------------------------------------------
-paso "13. Athena: tabla del archivo histórico"
-CANTIDAD=$($AY sentencias_sql infra/athena/eventos.sql "$ARCHIVO" "$TMP/sql")
-for i in $(seq 1 "$CANTIDAD"); do
-  QID=$(aws athena start-query-execution --query-string "$(cat "$TMP/sql/$i.sql")" \
-    --result-configuration "OutputLocation=s3://${ARCHIVO}/athena-resultados/" --query QueryExecutionId --output text)
-  for _ in $(seq 1 30); do
-    ESTADO=$(aws athena get-query-execution --query-execution-id "$QID" --query QueryExecution.Status.State --output text)
-    case "$ESTADO" in SUCCEEDED|FAILED|CANCELLED) break ;; esac
-    sleep 2
+paso "13. Athena: tablas del archivo histórico y de delivery"
+for TABLA_SQL in eventos delivery_eventos; do
+  CANTIDAD=$($AY sentencias_sql "infra/athena/$TABLA_SQL.sql" "$ARCHIVO" "$TMP/sql-$TABLA_SQL")
+  for i in $(seq 1 "$CANTIDAD"); do
+    QID=$(aws athena start-query-execution --query-string "$(cat "$TMP/sql-$TABLA_SQL/$i.sql")" \
+      --result-configuration "OutputLocation=s3://${ARCHIVO}/athena-resultados/" --query QueryExecutionId --output text)
+    for _ in $(seq 1 30); do
+      ESTADO=$(aws athena get-query-execution --query-execution-id "$QID" --query QueryExecution.Status.State --output text)
+      case "$ESTADO" in SUCCEEDED|FAILED|CANCELLED) break ;; esac
+      sleep 2
+    done
+    if [[ "$ESTADO" = "SUCCEEDED" ]]; then ok "$TABLA_SQL: sentencia $i de $CANTIDAD"
+    else aviso "$TABLA_SQL, sentencia $i: $ESTADO — $(aws athena get-query-execution --query-execution-id "$QID" \
+           --query QueryExecution.Status.StateChangeReason --output text)"; fi
   done
-  if [ "$ESTADO" = "SUCCEEDED" ]; then ok "sentencia $i de $CANTIDAD"
-  else aviso "sentencia $i: $ESTADO — $(aws athena get-query-execution --query-execution-id "$QID" \
-         --query QueryExecution.Status.StateChangeReason --output text)"; fi
 done
 
 # ---------------------------------------------------------------------------------------------------
@@ -476,11 +495,15 @@ alarma pos-errores-lambda AWS/Lambda Errors Sum 300 0 GreaterThanThreshold
 alarma pos-limitaciones-lambda AWS/Lambda Throttles Sum 300 0 GreaterThanThreshold
 alarma pos-iterador-streams AWS/Lambda IteratorAge Maximum 60 60000 GreaterThanThreshold \
   Name=FunctionName,Value=procesador-eventos
+alarma pos-iterador-delivery AWS/Lambda IteratorAge Maximum 60 60000 GreaterThanThreshold \
+  Name=FunctionName,Value=consumidor-delivery
+alarma pos-fallidos-delivery AWS/SQS ApproximateNumberOfMessagesVisible Maximum 300 1 GreaterThanOrEqualToThreshold \
+  Name=QueueName,Value="${NOMBRE_COLA[delivery-fallidos]}"
 $AY alarma_5xx "$TMP/alarma5xx.json" "$API_ID"
 aws cloudwatch put-metric-alarm --alarm-name pos-api-5xx --metrics "file://$TMP/alarma5xx.json" --evaluation-periods 1 \
   --datapoints-to-alarm 1 --threshold 1 --comparison-operator GreaterThanThreshold --treat-missing-data notBreaching \
   --alarm-actions "$TEMA_ALERTAS"
-ok "9 alarmas"
+ok "11 alarmas"
 
 # ---------------------------------------------------------------------------------------------------
 PWA_DIST_ACTUAL="${PWA_DIST:-$RAIZ/pwa/dist}"   # PWA_DIST solo lo usan las pruebas locales

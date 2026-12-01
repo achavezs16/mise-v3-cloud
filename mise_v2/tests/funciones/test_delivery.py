@@ -544,3 +544,180 @@ def test_seguimiento_delivery_aislamiento(nube, monkeypatch):
     assert datos["persistidos"] == 0
     assert datos["pendientes"] == 1
     assert datos["pedidos"] == []
+
+
+# --- impresión en cocina, registro de fallos, idempotencia de la importación y archivo para Athena ---
+
+def pedido_con_items(productor, items):
+    pedido = productor._generar_pedido_mock("demo", "local_01")
+    pedido["items"] = [
+        {"item_id": f"it{i}", "producto_id": producto_id, "nombre": nombre, "precio_unitario": precio,
+         "cantidad": cantidad, "subtotal": precio * cantidad, "notas": notas}
+        for i, (producto_id, nombre, precio, cantidad, notas) in enumerate(items)
+    ]
+    pedido["subtotal"] = pedido["total"] = sum(i["subtotal"] for i in pedido["items"])
+    return pedido
+
+
+def test_delivery_imprime_en_cocina(nube):
+    from pos_dominio import impresion
+
+    productor = cargar("pedidos-externos")
+    consumidor = cargar("consumidor-delivery")
+
+    # pizza → cuarto cocina → impresora imp_cocina; bebida → cuarto barra, sin impresora.
+    pedido = pedido_con_items(productor, [("pizza", "Pizza", 8000, 2, "sin aceitunas"),
+                                          ("bebida", "Bebida", 1500, 1, "")])
+
+    assert consumidor.lambda_handler(evento_kinesis([pedido]), None)["batchItemFailures"] == []
+
+    almacen = AlmacenDynamo(nube.dynamo)
+    L = claves.local("demo", "local_01")
+
+    [trabajo] = almacen.consultar(claves.TABLA_OPERACION, claves.impresora(L, "imp_cocina"), prefijo="PEND#")
+    assert trabajo["pedido_id"] == pedido["pedido_id"]
+    assert trabajo["tipo"] == "comanda"
+    assert trabajo["estado"] == "pendiente"
+    assert trabajo["GSI1PK"] == claves.VIGILAR_IMPRESION
+    assert [linea["nombre"] for linea in trabajo["lineas"]] == ["Pizza"]
+
+    texto = impresion.contenido(trabajo)
+    assert "2 x Pizza" in texto
+    assert "sin aceitunas" in texto
+    assert pedido["orden_externa_id"] in texto
+
+    guardado = almacen.pedido(L, pedido["pedido_id"])
+    assert guardado.n_tandas == 1
+    assert {i.estado for i in guardado.items} == {"enviado"}
+
+    evento = almacen.consultar(claves.TABLA_OPERACION, claves.eventos(L), prefijo="EVT#")[0]
+    assert {(r["cuarto_id"], r["estado"]) for r in evento["datos"]["impresion"]} == {
+        ("cocina", "encolada"), ("barra", "sin_impresora")}
+
+
+def test_delivery_registra_el_fallo(nube):
+    consumidor = cargar("consumidor-delivery")
+
+    invalido = {"tenant_id": "demo", "local_id": "local_01", "plataforma": "rappi", "orden_externa_id": "RAPPI-1",
+                "pedido_id": "p-sin-items", "items": [], "subtotal": 0, "total": 0}
+
+    resultado = consumidor.lambda_handler(evento_kinesis([invalido]), None)
+    assert resultado["batchItemFailures"] == [{"itemIdentifier": "1"}]
+
+    L = claves.local("demo", "local_01")
+    [fallo] = AlmacenDynamo(nube.dynamo).consultar(claves.TABLA_OPERACION, claves.fallos(L), prefijo="FALLO#")
+    assert fallo["consumidor"] == "consumidor-delivery"
+    assert fallo["canal"] == "delivery"
+    assert fallo["origen"] == "codigo"
+    assert "p-sin-items" in fallo["referencia"]
+
+
+def test_importacion_usa_el_catalogo_del_local(nube, monkeypatch):
+    from funciones.utiles import evento
+
+    funcion, kinesis = preparar_productor(monkeypatch)
+
+    respuesta = funcion(evento(
+        "POST /locales/{local_id}/delivery/importar",
+        {"local_id": "local_01"},
+        {"cantidad": 20},
+        sub="admin1",
+    ))
+    assert respuesta["statusCode"] == 200, respuesta
+
+    productos = {i["producto_id"] for r in kinesis.registros for i in json.loads(r["Data"])["items"]}
+    # Solo productos activos del catálogo sembrado ("agotado" está inactivo).
+    assert productos
+    assert productos <= {"pizza", "bebida"}
+
+
+def test_importacion_idempotente_por_command_id(nube, monkeypatch):
+    from funciones.utiles import evento
+    from pos_dominio import ids
+
+    funcion, kinesis = preparar_productor(monkeypatch)
+    consumidor = cargar("consumidor-delivery")
+    command_id = ids.nuevo_ulid()
+
+    def importar():
+        respuesta = funcion(evento(
+            "POST /locales/{local_id}/delivery/importar",
+            {"local_id": "local_01"},
+            {"cantidad": 10},
+            sub="admin1",
+            command_id=command_id,
+        ))
+        assert respuesta["statusCode"] == 200, respuesta
+        return json.loads(respuesta["body"])["pedido_ids"]
+
+    primera = importar()
+    segunda = importar()
+    assert primera == segunda
+    assert len(set(primera)) == 10
+
+    pedidos = [json.loads(r["Data"]) for r in kinesis.registros]
+    assert len(pedidos) == 20
+    assert pedidos[:10] == [{**p, "recibido_en": pedidos[i]["recibido_en"]} for i, p in enumerate(pedidos[10:])]
+
+    # El consumidor descarta la segunda copia de cada pedido por su CMD#.
+    assert consumidor.lambda_handler(evento_kinesis(pedidos), None)["batchItemFailures"] == []
+    L = claves.local("demo", "local_01")
+    externos = AlmacenDynamo(nube.dynamo).consultar(claves.TABLA_OPERACION, f"{L}#EXTERNO#UBEREATS") + \
+        AlmacenDynamo(nube.dynamo).consultar(claves.TABLA_OPERACION, f"{L}#EXTERNO#RAPPI") + \
+        AlmacenDynamo(nube.dynamo).consultar(claves.TABLA_OPERACION, f"{L}#EXTERNO#PEDIDOSYA")
+    assert sorted(e["pedido_id"] for e in externos) == sorted(primera)
+
+
+def test_importacion_exige_command_id(nube, monkeypatch):
+    from funciones.utiles import evento
+
+    funcion, kinesis = preparar_productor(monkeypatch)
+
+    respuesta = funcion(evento(
+        "POST /locales/{local_id}/delivery/importar",
+        {"local_id": "local_01"},
+        {"cantidad": 10},
+        sub="admin1",
+        command_id=None,
+    ))
+
+    assert respuesta["statusCode"] == 422, respuesta
+    assert json.loads(respuesta["body"])["codigo"] == "COMMAND_ID_INVALIDO"
+    assert not kinesis.registros
+
+
+def test_archivo_delivery_para_athena(nube):
+    import gzip
+    from pos_dominio import efectos
+    from pos_dominio.infra.dynamodb import desde_item
+
+    productor = cargar("pedidos-externos")
+    consumidor = cargar("consumidor-delivery")
+    procesador = cargar("procesador-eventos")
+
+    pedido = pedido_con_items(productor, [("pizza", "Pizza", 8000, 1, "")])
+    assert consumidor.lambda_handler(evento_kinesis([pedido]), None)["batchItemFailures"] == []
+
+    L = claves.local("demo", "local_01")
+    registro = nube.dynamo.get_item(
+        TableName="operacion",
+        Key={"PK": {"S": claves.eventos(L)}, "SK": {"S": claves.sk_evento(pedido["event_id"])}},
+    )["Item"]
+    resultado = procesador.lambda_handler({"Records": [{
+        "eventName": "INSERT", "dynamodb": {"SequenceNumber": "1", "NewImage": registro}}]}, None)
+    assert resultado["batchItemFailures"] == []
+
+    evento = desde_item(registro)
+    clave = efectos.clave_delivery(evento)
+    assert clave.startswith(f"delivery/tenant=demo/fecha={efectos.fecha_del_evento(evento)}/")
+
+    fila = json.loads(gzip.decompress(nube.s3.get_object(Bucket=nube.bucket, Key=clave)["Body"].read()))
+    assert fila["event_id"] == pedido["event_id"]
+    assert fila["pedido_id"] == pedido["pedido_id"]
+    assert fila["total"] == pedido["total"]
+    assert fila["items_count"] == 1
+    assert fila["cliente_nombre"] == pedido["cliente"]["nombre"]
+    assert fila["cliente_direccion"] == pedido["direccion_despacho"]
+
+    # Los demás eventos no se archivan en delivery/.
+    assert efectos.clave_delivery({**evento, "tipo": "venta.cerrada"}) is None

@@ -42,6 +42,8 @@ $$\text{Datos Mock} \longrightarrow \text{API REST (FastAPI)} \longrightarrow \t
 Para demostrar que sabes utilizar Kinesis y presentar el pipeline funcionando de principio a fin en la terminal:
 
 ```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python cli_kinesis.py demo --cantidad 25
 ```
 
@@ -98,12 +100,11 @@ Para levantar la API REST y probar el flujo desde el navegador:
 
 ## 5. Verificación, Conexión y Búsqueda de Datos en AWS Real
 
-Para conectar con AWS real, verificar que el stream reciba datos y **comprobar que el sistema va a buscar los datos**:
+Para conectar con AWS real, verificar que el stream reciba datos y **comprobar que el sistema va a buscar los datos**. Se ejecuta en AWS CloudShell, donde están las credenciales del Learner Lab (`cli_kinesis.py` viene en el paquete de despliegue); en el PC no se configuran credenciales, y la demo y las pruebas locales usan el simulador en memoria:
 
-```powershell
-.venv\Scripts\python cli_kinesis.py verificar-aws --stream pos-delivery-stream --region us-east-1
+```bash
+python3 cli_kinesis.py verificar-aws --stream pos-delivery-stream --region us-east-1
 ```
-*(O simplemente ejecutando `ejecutar_verificar_aws.bat`)*
 
 ### Flujo de Verificación en AWS:
 1. **Identidad STS:** Conecta con AWS STS (`get_caller_identity`) y valida tu cuenta y rol (`LabRole`).
@@ -127,4 +128,4 @@ Para conectar con AWS real, verificar que el stream reciba datos y **comprobar q
    bash infra/kinesis/desplegar_kinesis.sh
    bash infra/cloudshell/desplegar.sh
    ```
-El script creará automáticamente el stream `pos-delivery-stream`, la cola DLQ en SQS, la función Lambda `consumidor-delivery-kinesis` y el `EventSourceMapping` con división de lote ante errores (`BisectBatchOnFunctionError`) y reporte de fallos parciales (`ReportBatchItemFailures`).
+`desplegar.sh` crea el stream `pos-delivery-stream`, la cola de fallidos `pos-delivery-fallidos` (desde el catálogo de mensajería), la función Lambda `consumidor-delivery` (alias `vivo`), el `EventSourceMapping` con división de lote ante errores (`BisectBatchOnFunctionError`), reporte de fallos parciales (`ReportBatchItemFailures`) y destino ante fallo hacia `pos-delivery-fallidos`, las alarmas `pos-iterador-delivery` y `pos-fallidos-delivery` y la tabla de Athena `pos.delivery_eventos`. `desplegar_kinesis.sh` es opcional: hace lo mismo para el stream y el mapeo sobre `consumidor-delivery:vivo`, sin duplicarlo.

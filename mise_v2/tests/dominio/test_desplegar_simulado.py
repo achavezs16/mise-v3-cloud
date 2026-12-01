@@ -70,7 +70,9 @@ def ejecutar(tmp_path: Path, existe: bool, con_pwa: bool = False, cliente_google
     entorno = {**os.environ, "AWS_FALSO_LOG": _posix(log), "AWS_FALSO_EXISTE": "1" if existe else "0",
                "POS_TMP": _posix(tmp_path / "trabajo"), "MSYS_NO_PATHCONV": "1", "EMAIL_AVISOS": "equipo@ejemplo.cl",
                "EMAIL_DUENO_REAL": "dueno@ejemplo.cl", "AWS_FALSO_SIN_GSI": "1" if existe else "0",
-               "PWA_DIST": _posix(dist), "AWS_FALSO_COPIAS": _posix(tmp_path / "copias"), "GOOGLE_CLIENT_ID": cliente_google}
+               "PWA_DIST": _posix(dist), "AWS_FALSO_COPIAS": _posix(tmp_path / "copias"), "GOOGLE_CLIENT_ID": cliente_google,
+               # Los valores del despliegue simulado quedan en tmp_path: nunca tocan valores-despliegue.env del repositorio.
+               "POS_VALORES": _posix(tmp_path / "valores-despliegue.env")}
     comando = f'export PATH="{_msys(shims)}:$PATH"; bash infra/cloudshell/desplegar.sh'
     proceso = subprocess.run([BASH, "-c", comando], cwd=RAIZ, env=entorno, capture_output=True, text=True,
                              encoding="utf-8", timeout=600)
@@ -91,7 +93,7 @@ def _contar(llamadas, servicio, orden):
 def test_primer_despliegue_crea_todo(tmp_path):
     llamadas = desplegar(tmp_path, existe=False)
     assert _contar(llamadas, "dynamodb", "create-table") == 2
-    assert _contar(llamadas, "sqs", "create-queue") == 5
+    assert _contar(llamadas, "sqs", "create-queue") == 6
     # Las colas salen del catálogo central, con su cola de fallidos y número de recepciones.
     dte = next(a for a in llamadas if a[:2] == ["sqs", "create-queue"] and "dte-emision" in a)
     assert "dte-emision" in dte
@@ -101,8 +103,8 @@ def test_primer_despliegue_crea_todo(tmp_path):
     assert _contar(llamadas, "apigatewayv2", "create-integration") == 10
     assert _contar(llamadas, "apigatewayv2", "create-route") == 62
     assert _contar(llamadas, "apigatewayv2", "create-deployment") == 1
-    assert _contar(llamadas, "cloudwatch", "put-metric-alarm") == 9
-    assert _contar(llamadas, "athena", "start-query-execution") == 2
+    assert _contar(llamadas, "cloudwatch", "put-metric-alarm") == 11
+    assert _contar(llamadas, "athena", "start-query-execution") == 4
     salud = next(a for a in llamadas if a[:2] == ["apigatewayv2", "create-route"] and "GET /salud" in a)
     assert salud[salud.index("--authorization-type") + 1] == "NONE"
     privada = next(a for a in llamadas if a[:2] == ["apigatewayv2", "create-route"] and "GET /yo" in a)
@@ -113,8 +115,15 @@ def test_primer_despliegue_crea_todo(tmp_path):
     for opcion in ("--bisect-batch-on-function-error", "--filter-criteria", "--destination-config"):
         assert opcion in streams
     assert "ReportBatchItemFailures" in streams
+    # Kinesis → consumidor-delivery: tras 3 reintentos, el lote va a la cola de fallidos del catálogo.
+    kinesis = next(a for a in llamadas if a[:2] == ["lambda", "create-event-source-mapping"] and "consumidor-delivery:vivo" in a)
+    for opcion in ("--bisect-batch-on-function-error", "--destination-config"):
+        assert opcion in kinesis
+    assert kinesis[kinesis.index("--maximum-retry-attempts") + 1] == "3"
+    alarmas = {a[a.index("--alarm-name") + 1] for a in llamadas if a[:2] == ["cloudwatch", "put-metric-alarm"]}
+    assert {"pos-iterador-delivery", "pos-fallidos-delivery"} <= alarmas
     assert any(a[:2] == ["lambda", "delete-function"] and "semilla" in a for a in llamadas)
-    valores = (RAIZ / "valores-despliegue.env").read_text(encoding="utf-8")
+    valores = (tmp_path / "valores-despliegue.env").read_text(encoding="utf-8")
     assert 'URL_API="https://abc123.execute-api.us-east-1.amazonaws.com/prod"' in valores
 
 
@@ -126,6 +135,8 @@ def test_reejecucion_actualiza_sin_duplicar(tmp_path):
     assert _contar(llamadas, "lambda", "update-function-code") == 15
     assert _contar(llamadas, "lambda", "update-alias") == 15
     assert _contar(llamadas, "lambda", "create-event-source-mapping") == 0
+    # Un mapeo de Kinesis que ya existía recibe el destino ante fallo.
+    assert any(a[:2] == ["lambda", "update-event-source-mapping"] and "--destination-config" in a for a in llamadas)
     assert _contar(llamadas, "apigatewayv2", "create-route") == 0
     assert _contar(llamadas, "apigatewayv2", "update-route") == 62
     assert _contar(llamadas, "apigatewayv2", "update-authorizer") == 0  # sin GOOGLE_CLIENT_ID no se toca
@@ -178,7 +189,7 @@ def test_con_pwa_la_publica_en_orden_y_con_el_config_de_la_nube(tmp_path):
         "api_url": "https://abc123.execute-api.us-east-1.amazonaws.com/prod",
         "google_client_id": "123.apps.googleusercontent.com", "modo_dev": False}
     assert "PWA: https://pos-sitio-123456789012.s3.us-east-1.amazonaws.com/index.html" in salida
-    valores = (RAIZ / "valores-despliegue.env").read_text(encoding="utf-8")
+    valores = (tmp_path / "valores-despliegue.env").read_text(encoding="utf-8")
     assert 'GOOGLE_CLIENT_ID="123.apps.googleusercontent.com"' in valores
 
 

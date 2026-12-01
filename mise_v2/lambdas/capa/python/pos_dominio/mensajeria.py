@@ -74,6 +74,13 @@ CANALES: dict[str, Canal] = {c.id: c for c in (
     Canal("tareas", "programado", "pos-tareas-programadas",
           "Cada 5 minutos: reencola documentos atascados y vigila turnos e impresoras",
           ("EventBridge rate(5 minutes)",), ("tareas-programadas",)),
+    Canal("delivery", "flujo", "pos-delivery-stream (Kinesis)",
+          "Pedidos de plataformas de delivery; se registran y se envían a las impresoras de cocina",
+          ("pedidos-externos (webhook e importación)",), ("consumidor-delivery",), fallidos="delivery-fallidos",
+          tratamiento="Confirmación por registro; 3 reintentos dividiendo el lote; luego, destino ante fallo"),
+    Canal("delivery-fallidos", "cola_fallidos", "pos-delivery-fallidos",
+          "Lotes del flujo de delivery que agotaron sus reintentos (para revisión)",
+          ("destino ante fallo del flujo de delivery",), ("revisión técnica",), visibilidad=30),
 )}
 
 COLAS_CON_REPROCESO = ("dte-emision", "contingencia-comandas")
@@ -96,6 +103,9 @@ RUTAS: tuple[Ruta, ...] = (
     Ruta("retiro.registrado", "eventos", "procesador-eventos", "Totales de reportes"),
     Ruta("comanda con la ruta normal caída", "contingencia-comandas", "drenador-contingencia",
          "Reaplicación en orden por mesa"),
+    Ruta("pedido de plataforma de delivery", "delivery", "consumidor-delivery",
+         "Registro del pedido y trabajos de impresión en cocina"),
+    Ruta("delivery.ingresado", "eventos", "procesador-eventos", "Archivo de delivery para Athena (delivery/)"),
     Ruta("turno.cerrado", "avisos", "destinos con la regla", "Aviso cierre_con_diferencia",
          "solo si hay diferencia de efectivo"),
     Ruta("dte.rechazado", "avisos", "destinos con la regla", "Aviso documento_rechazado"),
